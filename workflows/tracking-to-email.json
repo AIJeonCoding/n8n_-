@@ -1,0 +1,96 @@
+{
+  "name": "택배 추적 → 이메일 (샘플)",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "manual-trigger",
+      "name": "Manual Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [200, 400]
+    },
+    {
+      "parameters": {
+        "jsCode": "// 샘플 택배 목록 — 실제 운송장 번호로 바꿔 사용하세요\n// carrierId 종류:\n//   kr.cjlogistics  (CJ대한통운)\n//   kr.hanjin       (한진택배)\n//   kr.lotte        (롯데택배)\n//   kr.koreapost    (우체국택배)\n//   kr.logen        (로젠택배)\n//   kr.kdexp        (경동택배)\n//   kr.coupang      (쿠팡)\nreturn [\n  {\n    json: {\n      carrierId: 'kr.cjlogistics',\n      trackingNumber: '운송장번호1',\n      label: 'CJ대한통운 샘플'\n    }\n  },\n  {\n    json: {\n      carrierId: 'kr.hanjin',\n      trackingNumber: '운송장번호2',\n      label: '한진택배 샘플'\n    }\n  }\n];"
+      },
+      "id": "trackings",
+      "name": "Trackings (샘플)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [420, 400]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://apis.tracker.delivery/graphql",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Content-Type", "value": "application/json" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"query\": \"query($carrierId: ID!, $trackingNumber: String!) { track(carrierId: $carrierId, trackingNumber: $trackingNumber) { lastEvent { time status { code name } description } events(last: 5) { edges { node { time status { name } description } } } } }\",\n  \"variables\": {\n    \"carrierId\": \"{{ $json.carrierId }}\",\n    \"trackingNumber\": \"{{ $json.trackingNumber }}\"\n  }\n}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "id": "tracker-query",
+      "name": "tracker.delivery GraphQL",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [640, 400]
+    },
+    {
+      "parameters": {
+        "jsCode": "// tracker.delivery 응답 파싱 + HTML 본문 조립\nconst out = [];\n\nfor (const item of items) {\n  const input = item.json;\n  const tr = input?.data?.track;\n  const label = $('Trackings (샘플)').item.json.label || '택배';\n  const carrierId = $('Trackings (샘플)').item.json.carrierId || '';\n  const trackingNumber = $('Trackings (샘플)').item.json.trackingNumber || '';\n\n  if (!tr || !tr.lastEvent) {\n    out.push({\n      json: {\n        subject: `[택배알림] ${label} - 조회 실패`,\n        html: `<p><b>${label}</b> (${carrierId} / ${trackingNumber})</p><p>조회 결과가 없습니다. 운송장 번호/택배사를 확인해주세요.</p>`,\n        to: 'qljy22@gmail.com'\n      }\n    });\n    continue;\n  }\n\n  const last = tr.lastEvent;\n  const lastTime = last.time ? new Date(last.time).toLocaleString('ko-KR', { timeZone: 'Asia/Seoul' }) : '-';\n  const statusName = last.status?.name || '-';\n  const desc = last.description || '';\n\n  // 최근 이벤트 5개\n  const events = (tr.events?.edges || []).map(e => e.node).reverse();\n  const rows = events.map(e => {\n    const t = e.time ? new Date(e.time).toLocaleString('ko-KR', { timeZone: 'Asia/Seoul' }) : '-';\n    return `<tr><td style=\"padding:6px 12px;border-bottom:1px solid #eee;\">${t}</td><td style=\"padding:6px 12px;border-bottom:1px solid #eee;\">${e.status?.name || '-'}</td><td style=\"padding:6px 12px;border-bottom:1px solid #eee;\">${e.description || ''}</td></tr>`;\n  }).join('');\n\n  const html = `\n  <div style=\"font-family:-apple-system,sans-serif;max-width:640px;\">\n    <h2 style=\"color:#1f2937;\">${label}</h2>\n    <p style=\"color:#64748b;font-size:14px;\">${carrierId} · 운송장 ${trackingNumber}</p>\n    <div style=\"padding:16px 20px;background:#f1f5f9;border-radius:12px;margin:16px 0;\">\n      <div style=\"font-size:12px;color:#64748b;letter-spacing:1px;\">현재 상태</div>\n      <div style=\"font-size:24px;font-weight:700;color:#1e40af;margin-top:4px;\">${statusName}</div>\n      <div style=\"color:#475569;margin-top:8px;\">${desc}</div>\n      <div style=\"color:#94a3b8;font-size:13px;margin-top:8px;\">${lastTime}</div>\n    </div>\n    <h3 style=\"color:#334155;font-size:16px;margin-top:24px;\">최근 이벤트</h3>\n    <table style=\"width:100%;border-collapse:collapse;font-size:13px;\">\n      <thead>\n        <tr style=\"background:#f8fafc;\">\n          <th style=\"padding:8px 12px;text-align:left;color:#475569;\">시간</th>\n          <th style=\"padding:8px 12px;text-align:left;color:#475569;\">상태</th>\n          <th style=\"padding:8px 12px;text-align:left;color:#475569;\">설명</th>\n        </tr>\n      </thead>\n      <tbody>${rows || '<tr><td colspan=\"3\" style=\"padding:12px;color:#94a3b8;\">이벤트 없음</td></tr>'}</tbody>\n    </table>\n    <p style=\"color:#94a3b8;font-size:12px;margin-top:24px;\">via n8n + tracker.delivery</p>\n  </div>`;\n\n  out.push({\n    json: {\n      subject: `[택배알림] ${label} - ${statusName}`,\n      html,\n      to: 'qljy22@gmail.com'\n    }\n  });\n}\n\nreturn out;"
+      },
+      "id": "build-email",
+      "name": "Build Email Body",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [860, 400]
+    },
+    {
+      "parameters": {
+        "fromEmail": "qljy22@gmail.com",
+        "toEmail": "={{ $json.to }}",
+        "subject": "={{ $json.subject }}",
+        "emailFormat": "html",
+        "html": "={{ $json.html }}",
+        "options": {}
+      },
+      "id": "send-email",
+      "name": "Send Email (Gmail SMTP)",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [1080, 400],
+      "credentials": {
+        "smtp": {
+          "id": "REPLACE_WITH_GMAIL_SMTP_CREDENTIAL_ID",
+          "name": "Gmail SMTP"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Manual Trigger": {
+      "main": [[{"node": "Trackings (샘플)", "type": "main", "index": 0}]]
+    },
+    "Trackings (샘플)": {
+      "main": [[{"node": "tracker.delivery GraphQL", "type": "main", "index": 0}]]
+    },
+    "tracker.delivery GraphQL": {
+      "main": [[{"node": "Build Email Body", "type": "main", "index": 0}]]
+    },
+    "Build Email Body": {
+      "main": [[{"node": "Send Email (Gmail SMTP)", "type": "main", "index": 0}]]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Seoul"
+  },
+  "tags": ["tracking", "sample"]
+}

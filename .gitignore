@@ -1,0 +1,10 @@
+.env
+.env.local
+*.pickle
+tistory_cookies.json
+__pycache__/
+*.pyc
+.DS_Store
+.idea/
+.vscode/
+node_modules/

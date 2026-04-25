@@ -1,0 +1,154 @@
+{
+  "name": "RSS → r.jina.ai → Gemini Flash → Tistory (daily 09:00 KST)",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 9 * * *"
+            }
+          ]
+        }
+      },
+      "id": "schedule-trigger",
+      "name": "Schedule (09:00 KST)",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [200, 400]
+    },
+    {
+      "parameters": {
+        "url": "https://www.anthropic.com/news/rss.xml",
+        "options": {}
+      },
+      "id": "rss-anthropic",
+      "name": "RSS: Anthropic",
+      "type": "n8n-nodes-base.rssFeedRead",
+      "typeVersion": 1.1,
+      "position": [420, 400]
+    },
+    {
+      "parameters": {
+        "jsCode": "// 24시간 이내 글만 + 가장 첫 1건만 발행\nconst now = Date.now();\nconst DAY = 24 * 60 * 60 * 1000;\n\nconst recent = items\n  .map(i => ({\n    title: i.json.title,\n    url: i.json.link || i.json.url,\n    pub: new Date(i.json.pubDate || i.json.isoDate || 0).getTime(),\n    source: 'Anthropic'\n  }))\n  .filter(x => x.url && (now - x.pub) < DAY)\n  .sort((a, b) => b.pub - a.pub);\n\nif (recent.length === 0) {\n  // 24시간 내 새 글 없음 → 워크플로우 중단\n  return [];\n}\n\nreturn [{ json: recent[0] }];"
+      },
+      "id": "filter-latest",
+      "name": "Filter & Pick Latest",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [640, 400]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "=https://r.jina.ai/{{ $json.url }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "text/plain"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "text"
+            }
+          }
+        }
+      },
+      "id": "fetch-body",
+      "name": "Fetch body via r.jina.ai",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [860, 400]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={{ $env.GEMINI_API_KEY }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"contents\": [{\n    \"parts\": [{\n      \"text\": \"다음은 해외 AI 개발 관련 공식 블로그 글입니다. 한국 개발자가 보기 좋게 다음 형식의 한국어 블로그 글로 만들어주세요.\\n\\n출력 형식 (HTML):\\n- 첫 단락: 1~2문장으로 핵심 요약\\n- 두 번째 섹션: <h3>핵심 변화</h3> + <ul><li>...</li></ul> 형태로 3~5개 포인트\\n- 세 번째 섹션: <h3>왜 중요한가</h3> + 2~3문장 (한국 개발자 관점)\\n- 마지막: <p>출처: <a href=\\\"{{ $('Filter & Pick Latest').item.json.url }}\\\">{{ $('Filter & Pick Latest').item.json.source }} 공식 블로그</a></p>\\n\\n규칙:\\n- 과장 표현 금지 (혁신/충격/무조건 금지)\\n- 숫자/기능명/제품명 정확히 유지\\n- 직역 금지\\n- 출력은 <p> 또는 <h3>로 시작하는 HTML만, 다른 텍스트 금지\\n\\n원문 제목: {{ $('Filter & Pick Latest').item.json.title }}\\n원문 본문:\\n{{ $json.data }}\"\n    }]\n  }]\n}"
+      },
+      "id": "gemini-summarize",
+      "name": "Gemini Flash Summarize",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1080, 400]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Gemini 응답에서 HTML 추출 + 티스토리 페이로드 조립\nconst gemini = items[0].json;\nlet html = '';\ntry {\n  html = gemini.candidates[0].content.parts[0].text || '';\n} catch (e) {\n  throw new Error('Gemini 응답 파싱 실패: ' + JSON.stringify(gemini).slice(0, 500));\n}\n\n// 코드블록 마커 제거\nhtml = html.replace(/^```html\\s*/i, '').replace(/```\\s*$/i, '').trim();\n\nconst meta = $('Filter & Pick Latest').item.json;\nconst title = meta.title || '제목 없음';\nconst tags = ['AI', '개발자', meta.source || 'AI소식'];\n\nreturn [{\n  json: { title, content: html, tags }\n}];"
+      },
+      "id": "build-payload",
+      "name": "Build Tistory Payload",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1300, 400]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.PUBLISH_SERVER_URL }}/publish",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"title\": {{ JSON.stringify($json.title) }},\n  \"content\": {{ JSON.stringify($json.content) }},\n  \"tags\": {{ JSON.stringify($json.tags) }}\n}",
+        "options": {
+          "timeout": 180000
+        }
+      },
+      "id": "publish-tistory",
+      "name": "Publish to Tistory",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1520, 400]
+    }
+  ],
+  "connections": {
+    "Schedule (09:00 KST)": {
+      "main": [[{"node": "RSS: Anthropic", "type": "main", "index": 0}]]
+    },
+    "RSS: Anthropic": {
+      "main": [[{"node": "Filter & Pick Latest", "type": "main", "index": 0}]]
+    },
+    "Filter & Pick Latest": {
+      "main": [[{"node": "Fetch body via r.jina.ai", "type": "main", "index": 0}]]
+    },
+    "Fetch body via r.jina.ai": {
+      "main": [[{"node": "Gemini Flash Summarize", "type": "main", "index": 0}]]
+    },
+    "Gemini Flash Summarize": {
+      "main": [[{"node": "Build Tistory Payload", "type": "main", "index": 0}]]
+    },
+    "Build Tistory Payload": {
+      "main": [[{"node": "Publish to Tistory", "type": "main", "index": 0}]]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Seoul"
+  },
+  "tags": ["blog-automation", "tistory", "claude-code-channel"]
+}

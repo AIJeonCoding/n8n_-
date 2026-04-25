@@ -1,0 +1,90 @@
+{
+  "name": "CJ대한통운 추적 → 이메일 (샘플, 직접 크롤링)",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "manual-trigger",
+      "name": "Manual Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [200, 400]
+    },
+    {
+      "parameters": {
+        "jsCode": "// 샘플 운송장 — 실제 번호로 바꿔 테스트하세요.\n// CJ대한통운만 지원 (Playwright로 직접 사이트 크롤링).\nreturn [\n  { json: { invcNo: '여기에_운송장_번호', label: 'CJ 테스트' } }\n];"
+      },
+      "id": "trackings",
+      "name": "Trackings (샘플)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [420, 400]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://host.docker.internal:5680/track",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Content-Type", "value": "application/json" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"invcNo\": \"{{ $json.invcNo }}\"\n}",
+        "options": {
+          "timeout": 60000
+        }
+      },
+      "id": "cj-track",
+      "name": "CJ Tracker (host)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [640, 400]
+    },
+    {
+      "parameters": {
+        "jsCode": "// 추적 결과 → 이메일 본문 조립\nconst out = [];\n\nfor (const item of items) {\n  const r = item.json;\n  const label = $('Trackings (샘플)').item.json.label || '택배';\n  const invcNo = $('Trackings (샘플)').item.json.invcNo || '';\n\n  if (!r.ok) {\n    out.push({\n      json: {\n        subject: `[CJ택배] ${label} - 조회 실패`,\n        html: `<div style=\"font-family:-apple-system,sans-serif;\"><h2>${label}</h2><p>운송장: ${invcNo}</p><p style=\"color:#dc2626;\"><b>조회 실패</b></p><pre style=\"background:#f8fafc;padding:12px;border-radius:8px;font-size:12px;\">${r.error || ''}</pre></div>`,\n        to: 'qljy22@gmail.com'\n      }\n    });\n    continue;\n  }\n\n  const status = r.currentStatus || '알 수 없음';\n  const location = r.currentLocation || '';\n  const time = r.currentTime || '';\n  const events = r.events || [];\n\n  const rows = events.slice().reverse().map(e => {\n    return `<tr>\n      <td style=\"padding:8px 12px;border-bottom:1px solid #eee;\">${e.time || '-'}</td>\n      <td style=\"padding:8px 12px;border-bottom:1px solid #eee;\">${e.status || '-'}</td>\n      <td style=\"padding:8px 12px;border-bottom:1px solid #eee;\">${e.location || ''}</td>\n    </tr>`;\n  }).join('');\n\n  const html = `<div style=\"font-family:-apple-system,sans-serif;max-width:640px;\">\n    <h2 style=\"color:#111827;\">${label}</h2>\n    <p style=\"color:#6b7280;font-size:14px;\">CJ대한통운 · 운송장 ${invcNo}</p>\n    <div style=\"padding:18px 22px;background:#eef2ff;border-radius:12px;margin:16px 0;border-left:4px solid #6366f1;\">\n      <div style=\"font-size:12px;color:#6b7280;letter-spacing:1px;\">현재 상태</div>\n      <div style=\"font-size:26px;font-weight:800;color:#4338ca;margin-top:4px;\">${status}</div>\n      ${location ? `<div style=\"color:#4b5563;margin-top:6px;\">${location}</div>` : ''}\n      ${time ? `<div style=\"color:#9ca3af;font-size:13px;margin-top:6px;\">${time}</div>` : ''}\n    </div>\n    ${events.length ? `\n    <h3 style=\"color:#374151;font-size:16px;margin-top:24px;\">진행 이력</h3>\n    <table style=\"width:100%;border-collapse:collapse;font-size:13px;background:#fff;\">\n      <thead>\n        <tr style=\"background:#f9fafb;\">\n          <th style=\"padding:10px 12px;text-align:left;color:#6b7280;\">시간</th>\n          <th style=\"padding:10px 12px;text-align:left;color:#6b7280;\">상태</th>\n          <th style=\"padding:10px 12px;text-align:left;color:#6b7280;\">위치</th>\n        </tr>\n      </thead>\n      <tbody>${rows}</tbody>\n    </table>` : ''}\n    <p style=\"color:#9ca3af;font-size:11px;margin-top:24px;\">via n8n + Playwright + CJ대한통운</p>\n  </div>`;\n\n  out.push({\n    json: {\n      subject: `[CJ택배] ${label} - ${status}`,\n      html,\n      to: 'qljy22@gmail.com'\n    }\n  });\n}\n\nreturn out;"
+      },
+      "id": "build-email",
+      "name": "Build Email Body",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [860, 400]
+    },
+    {
+      "parameters": {
+        "fromEmail": "qljy22@gmail.com",
+        "toEmail": "={{ $json.to }}",
+        "subject": "={{ $json.subject }}",
+        "emailFormat": "html",
+        "html": "={{ $json.html }}",
+        "options": {}
+      },
+      "id": "send-email",
+      "name": "Send Email (Gmail SMTP)",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [1080, 400]
+    }
+  ],
+  "connections": {
+    "Manual Trigger": {
+      "main": [[{"node": "Trackings (샘플)", "type": "main", "index": 0}]]
+    },
+    "Trackings (샘플)": {
+      "main": [[{"node": "CJ Tracker (host)", "type": "main", "index": 0}]]
+    },
+    "CJ Tracker (host)": {
+      "main": [[{"node": "Build Email Body", "type": "main", "index": 0}]]
+    },
+    "Build Email Body": {
+      "main": [[{"node": "Send Email (Gmail SMTP)", "type": "main", "index": 0}]]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Seoul"
+  },
+  "tags": ["tracking", "cj", "playwright", "sample"]
+}
